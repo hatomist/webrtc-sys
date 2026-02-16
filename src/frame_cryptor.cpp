@@ -56,6 +56,9 @@ KeyProvider::KeyProvider(KeyProviderOptions options) {
   rtc_options.ratchet_salt = ratchet_salt;
   rtc_options.ratchet_window_size = options.ratchet_window_size;
   rtc_options.failure_tolerance = options.failure_tolerance;
+  // Use 256 to match JS SDK's keyringSize: 256 (WebRTC default is 16,
+  // which causes out-of-bounds crash when key_index >= 16 after rotations).
+  rtc_options.key_ring_size = 256;
 
   impl_ =
       new rtc::RefCountedObject<webrtc::DefaultKeyProviderImpl>(rtc_options);
@@ -258,12 +261,21 @@ bool KeyProvider::set_key(const ::rust::String participant_id,
   }
 
   // Step 3: Overwrite the PBKDF2-derived encryption_key with HKDF-derived key.
+  // Note: SetKey() internally wraps key_index via (index % key_ring_size) in
+  // SetKeyFromMaterial(), but GetKeySet() does NOT wrap. We must use the same
+  // wrapped index to access the correct slot.
   auto impl = static_cast<webrtc::DefaultKeyProviderImpl*>(impl_.get());
+  int key_ring_size = impl->options().key_ring_size;
+  if (key_ring_size <= 0) {
+    key_ring_size = webrtc::DEFAULT_KEYRING_SIZE;
+  }
+  int wrapped_index = index >= 0 ? index % key_ring_size : 0;
+
   auto handler = impl->GetKey(pid);
   if (!handler) {
     return false;
   }
-  auto key_set = handler->GetKeySet(index);
+  auto key_set = handler->GetKeySet(wrapped_index);
   if (!key_set) {
     return false;
   }
